@@ -1,0 +1,46 @@
+# The calibration baseline (scripts/calibration_baseline.py, src/process/calibration.py): the movements a band is
+# calibrated with, as a new user would record them, and how each dataset's sessions show them.
+actions:  # calibration movement -> the shared gestures (src/data/config/gestures.yaml) that count as it
+  rest: [rest]
+  fist: [fist]  # a fist only: a grip around an object (GREAT power, NinaPro sized wraps) or mimed (DB8 cylindrical)
+                # is another movement; counted as one, it made the NinaPro placements less confident
+  hand_open: [hand_open, fingers_abduct]
+  wrist_flex: [wrist_flex]
+  wrist_ext: [wrist_ext]
+  radial_dev: [radial_dev]
+  ulnar_dev: [ulnar_dev]
+  lateral: [lateral]
+  index_flex: [index_flex]
+  thumb_flex: [thumb_flex]
+kinematic:  # the mean finger flexion (0 open - 1 closed) of sessions with joints
+  min_range: 0.2    # a fist / hand-open cue keeps its frames past the middle of its flexion, when it spans this much
+  still_per_s: 0.5  # without cues (EMG-FK): the flexion changes slower than this per second: held
+  actions:          # [low, high] of the mean MCP and PIP flexion of the four fingers
+    fist: [0.8, null]
+    hand_open: [null, 0.15]
+anchors:  # the frame: these contrasts point where the anatomy puts them (0 palmar, 90 radial, 180 dorsal, 270 ulnar)
+  palmar: [wrist_flex, wrist_ext]   # wrist flexors - extensors: 0 deg
+  radial: [radial_dev, ulnar_dev]   # radial - ulnar deviation: +90 deg (fixes the direction: mirror)
+n_angles: 16          # the calibration ring: finer than the model's (8), the rotation is found to rotation_step_deg
+rotation_step_deg: 5
+edge_s: 0.5           # left out at both ends of every held movement (onset, release)
+min_s: 1.0            # a movement counts with at least this much held
+iterations: 10        # group alignment: match every session to the templates, average, until it settles
+seeds: 5              # ... started from each of the 5 sessions with the most movements; the best mean score kept
+min_score: 0.6        # a session's own rotation is used from this correlation with the templates ...
+min_margin: 0.05      # ... and this lead over any placement >= 45 deg away; else its dataset's
+max_deviation_deg: 45 # a session's own rotation stays this close to its dataset's (the protocol places the band)
+documented: {}        # dataset: {deviation_deg}: placed as its dataset config's layout says (its angles anatomical:
+                      # rotation 0, no mirror), not fitted, and left out of the baseline (its score there checks it); a
+                      # session's own rotation within deviation_deg. None: NinaPro DB8 as its photo reads scored -0.24
+                      # against the fitted frame (ninapro_db8.yaml), which every other dataset shares
+weight: dataset       # templates: every dataset counts alike (dataset), or every session (session: EMG-EPN-612, ~60 %
+                      # of the intact sessions, would set the baseline)
+trim_z: 3.0           # the baseline from consistent sessions: a train session whose score at its placement lies more
+                      # than trim_z robust sd (1.4826 MAD) below its dataset's median leaves the templates (it is still
+                      # placed and built like any session); null: no trimming
+baseline_min_score: 0.6   # ... and a train session in the baseline is confidently placed: this score at its placement
+baseline_min_margin: 0.05 # ... and this lead over any placement >= 45 deg away (min_score, min_margin); null: off
+trim_rounds: 3        # templates, score, trim, re-place the rest ... until none is trimmed
+trim_min_sessions: 5  # a dataset (hand) with fewer scored sessions is not trimmed: its MAD is no scale
+ring_tie: 0.05        # two adjacent rings within 5 % of amplitude (and reach_cm apart): the ring goes between them

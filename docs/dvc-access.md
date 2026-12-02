@@ -26,7 +26,7 @@ curl "https://awscli.amazonaws.com/awscli-exe-linux-x86_64.zip" -o awscliv2.zip
 unzip awscliv2.zip && sudo ./aws/install
 
 # the project, which installs DVC with S3 support
-git clone <repo-url> && cd HRI-movement-decoder
+git clone <repo-url> && cd HRI-ContinuousTraining
 pip install -e ".[dev]"
 ```
 
@@ -57,7 +57,8 @@ aws s3 ls s3://hri-control --profile hri    # should list the bucket (no error)
 ## 3. Get the data
 
 ```bash
-dvc pull
+dvc pull data/pooled_200hz.dvc   # the built dataset training reads (~22 GB)
+dvc pull                         # everything: also the interim sessions (~25 GB) and the calibration
 ```
 
 ## Daily workflow
@@ -66,21 +67,23 @@ dvc pull
 
 ```bash
 git pull
-dvc pull
+dvc pull data/pooled_200hz.dvc
 ```
 
-Raw data is not tracked by DVC: `scripts/build_dataset.py` downloads it from Zenodo. What DVC versions is the
-built dataset (`data/processed/emg_fk`) and the training output (`output/`), through `dvc.lock`.
-Only `dvc add` raw data that cannot be downloaded again (e.g. your own recordings).
+Raw data is not tracked by DVC: `scripts/pull_data.py` downloads it from the datasets' sources. What DVC versions is
+the built data: `data/interim_200hz`, `data/calibration_200hz` and `data/pooled_200hz` (the `data/*.dvc` files).
+Training runs (`runs/`) are not versioned.
 
-**Run the pipeline and share the results**
+**Rebuild the dataset and share it**
 
 ```bash
-dvc repro                   # rebuild dataset + train, only what changed
-git add dvc.lock src/params.yaml
-git commit -m "Train with ..."
+python scripts/build_dataset.py          # raw -> interim (stops: the baselines are fitted on it)
+python scripts/calibration_baseline.py   # band placements
+python scripts/kinematic_baseline.py     # glove corrections
+python scripts/build_dataset.py          # interim -> pooled + indexes
+dvc add data/interim_200hz data/calibration_200hz data/pooled_200hz
 dvc push
-git push
+git add data/*.dvc params.yaml && git commit -m "data: ..." && git push
 ```
 
 ### Rules
@@ -92,19 +95,18 @@ git push
 
 ## Training on a GPU (SkyPilot)
 
-`sky/train.yaml` runs the same pipeline (`dvc pull` → `dvc repro` → `dvc push`) on an AWS A10G machine.
-It copies your `~/.aws/credentials` to the machine, so step 2 above must be done first.
+`sky/train.yaml` pulls the pooled dataset and runs `scripts/pretrain.py` then `scripts/train.py` on an AWS A10G
+machine. It copies your `~/.aws/credentials` to the machine, so step 2 above must be done first.
 
 ```bash
 sky launch -c hri-gpu-<yourname> sky/train.yaml --env SMOKE_TEST=1   # once: create the machine + check GPU/S3
 sky exec hri-gpu-<yourname> sky/train.yaml                           # each run: syncs your local code, trains
-sky/fetch.sh hri-gpu-<yourname>                                      # brings dvc.lock back, pulls output/
-git add dvc.lock && git commit -m "..." && git push
+sky/fetch.sh hri-gpu-<yourname>                                      # brings runs/ back
 ```
 
 The machine stops by itself after 30 idle minutes (`sky start hri-gpu-<yourname>` to resume, packages stay installed).
 It costs about $1/h while running. Use `sky down hri-gpu-<yourname>` when you won't need it for a while.
-Change parameters by editing `src/params.yaml` locally before `sky exec`.
+Change parameters by editing `params.yaml` locally before `sky exec`.
 
 ## Troubleshooting
 
@@ -113,6 +115,5 @@ Change parameters by editing `src/params.yaml` locally before `sky exec`.
 | `Unable to locate credentials` / `NoCredentials` | Step 2 not done, or the profile isn't named `hri`. Check with `aws configure list --profile hri`. |
 | `AccessDenied` on `hri-control` | Your user isn't in the `hri-user` group yet, so ask Marcos. (`s3 ls` with no bucket name is always denied; that's expected.) |
 | `InvalidAccessKeyId` / `SignatureDoesNotMatch` | Key or secret mistyped. Run `aws configure --profile hri` again. |
-| `dvc pull`: `No file hash info found for data/processed/...` or `output` | The pipeline outputs haven't been pushed for this commit yet. Run `dvc repro` yourself, or ask whoever trained it to `dvc push`. |
 | `dvc pull`: `missing cache files` for other paths | Someone pushed git without `dvc push`. Ask them to run `dvc push`. |
 | I want to use a different AWS profile name | `dvc remote modify --local storage profile <name>` (stays on your machine and isn't committed). |

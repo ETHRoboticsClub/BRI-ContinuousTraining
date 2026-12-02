@@ -1,0 +1,55 @@
+# The joint labels (src/process/kinematics.py, processor kin_scale: anatomical): every joint mapped by its anatomical
+# range, the same for every dataset, after a correction per dataset (offset and gain per joint) that puts its glove in
+# the frame of the reference datasets. Fitted by scripts/kinematic_baseline.py -> <calibration>/kinematics.json.
+range_deg:  # joint: [label 0, label 1] in degrees (0 ~ open / extended / together, 1 ~ closed / flexed / spread); for
+            # the joints of reference_range only the plausibility frame (max_offset_range), the labels from the reference
+  thumb_cmc_flex: [0, 60]     # rotation across the palm
+  thumb_cmc_abd: [0, 60]
+  thumb_mcp_flex: [0, 60]
+  thumb_ip_flex: [0, 80]
+  index_mcp_flex: [0, 90]
+  index_pip_flex: [0, 100]
+  index_dip_flex: [0, 80]
+  middle_mcp_flex: [0, 90]
+  middle_pip_flex: [0, 100]
+  middle_dip_flex: [0, 80]
+  ring_mcp_flex: [0, 90]
+  ring_pip_flex: [0, 100]
+  ring_dip_flex: [0, 80]
+  pinky_mcp_flex: [0, 90]
+  pinky_pip_flex: [0, 100]
+  pinky_dip_flex: [0, 80]
+  index_middle_abd: [0, 25]
+  middle_ring_abd: [0, 25]
+  ring_pinky_abd: [0, 25]
+  palm_arch: [0, 40]
+  wrist_flex: [-70, 80]       # extension < 0
+  wrist_dev: [-35, 20]        # ulnar < 0, radial > 0
+reference_range: [thumb_cmc_flex, thumb_cmc_abd, thumb_mcp_flex, thumb_ip_flex, index_dip_flex, middle_dip_flex,
+                  ring_dip_flex, pinky_dip_flex, index_middle_abd, middle_ring_abd, ring_pinky_abd, palm_arch]
+                              # labelled by the reference gloves' typical extent (median over their train sessions of
+                              # each one's p1-p99), not range_deg: uncalibrated CyberGloves (rad_uncalibrated) read
+                              # these in their own frame (thumb rotation 17-120 deg, ring-pinky spread -17 to -8 deg,
+                              # DIP -8 to 31 deg), so range_deg put them at labels of -0.7 to 2.2. Finger MCP / PIP and
+                              # the wrist read near anatomical degrees: range_deg
+max_spread_deg: 270           # a joint whose sessions typically span more (p99 - p1) is a raw sensor, no angle: dropped
+                              # for the dataset, a reference too (DB2 index-middle abduction: -774 to 358 deg)
+reference: [ninapro_db2, ninapro_db5]  # the frame every other dataset is fitted to (correction: identity): 50
+                              # subjects whose postures agree gesture by gesture (CyberGlove, uncalibrated: its frame,
+                              # see reference_range; NinaPro protocol). Not
+                              # DB8, though calibrated: its index reads ~30 deg flexed where it should be straight
+                              # (point_index, ring_little_flex), and its grips are mimed, not around objects
+exclude_gestures: [rest]      # the relaxed posture depends on the protocol and the person: not a shared posture
+hold_fraction: 0.5            # of every cue run, the middle part (the posture held: a cue can span the move there and
+                              # back, NinaPro DB8)
+without_cues: [fist, hand_open]  # sessions without cues (EMG-FK): these postures found from the joints
+                              # (calibration.yaml kinematic), matched to the same gestures
+min_sessions: 3               # a gesture counts for a dataset with this many train sessions holding it
+min_gestures: 2               # a gain is fitted on a joint from this many shared gestures ...
+min_spread_deg: 15            # ... spreading this much on the joint (template side) ...
+min_corr: 0.8                 # ... and correlating this much with the templates; else an offset only
+gain_bounds: [0.6, 1.6]       # a fitted gain outside them: offset only (a gesture mismatch, not a glove gain)
+max_offset_range: 0.5         # a correction moving the dataset's postures by more than this fraction of the joint's
+                              # range (median over its shared gestures) is not that joint: dropped for the dataset (an
+                              # absolute 45 deg kept DB8's +40 deg on a 25 deg abduction: labels at 1.4-2.8)
+iterations: 3                 # templates from the reference, fit the others, templates from all, fit again ...

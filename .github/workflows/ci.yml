@@ -21,6 +21,5 @@ jobs:
       - name: Lint
         run: |
           ruff check .
-          ruff format --check .
       - name: Test
         run: pytest

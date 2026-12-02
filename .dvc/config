@@ -1,6 +1,7 @@
 [core]
     remote = storage
+    analytics = false
 ['remote "storage"']
-    url = s3://hri-control/dvcstore
+    url = s3://hri-control/dvc/pretrainregress
     region = us-east-1
     profile = hri

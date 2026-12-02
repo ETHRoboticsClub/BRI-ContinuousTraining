@@ -1,5 +1,11 @@
-data/
-output/
+# datasets (raw ~24 GB, interim, calibration, pooled): rebuilt with scripts/pull_data.py and scripts/build_dataset.py;
+# the built ones are versioned with DVC (data/*.dvc, remote in .dvc/config): dvc pull
+/data/*
+!/data/*.dvc
+
+# training runs (checkpoints, logs, probes)
+/runs/
+/output/
 
 # Byte-compiled / optimized / DLL files
 __pycache__/

@@ -1,0 +1,43 @@
+description: 8 intact participants, 5 grasps held at 5 arm positions. The dataset to learn invariance to arm posture.
+citation: GREAT, Scientific Data 2024, doi:10.1038/s41597-024-04296-8, doi:10.5061/dryad.8sf7m0czv
+license: CC0-1.0
+url: https://datadryad.org/dataset/doi:10.5061/dryad.8sf7m0czv
+device: 16 Delsys Trigno in two rows of 8 around the forearm
+device_group: delsys_trigno  # the sampling group (params.yaml sampling; README: Sampling)
+hand: right
+
+native_fs: 2000
+effective_fs: 2000
+mains_hz: 50  # recorded in the UK
+
+electrodes:
+  # Dryad: "First row: Starting at extensor carpi ulnaris muscle", "Second row: Positioned between the electrodes of
+  # the first row": staggered by half a step. Distances not documented: assumed as NinaPro DB8 (3 and 5.5 cm below
+  # the elbow), hence the larger z_sd. The rotation is not documented (the ECU start gives no channel order): row 1,
+  # nearest the virtual ring, is put at 0 deg. Row 2 at -22.5 deg, not +22.5: each ring rebuilt from the other matches
+  # it better that way (envelope r 0.63 vs 0.48, p1, scripts/tests/test_virtual_array.py)
+  - {name: rings, kind: bipolar, layout: ring, n: 8, z: [0.115, 0.212], first_angle: [0, -22.5], angle_sd: 180, z_sd: 0.1, mirror: true}
+montages:
+  ring8: 0-7  # assumed: first row = channels 1-8 (not documented)
+
+# trials.csv grasp ids: graspsDict of the repository's posture_data_collection.py (config.ini: movements = Power,
+# Lateral,Tripod,Pointer,Open,Rest), not its icon ids; 6 (rest) is stored as 0 by the reader
+cues:
+  1: [power, power]
+  2: [lateral, lateral]
+  3: [tripod, tripod]
+  4: [pointer, point_index]
+  5: [open, hand_open]
+
+notes:
+  files: >-
+    participant1_day1_block1 opened: emg_data (150 trials, each (16, ~10000) float32 V, std 7-40 uV), glove_data
+    (150, (18, same T) float64, upsampled to 2 kHz), trials.csv (target_position, grasp per trial)
+  emg_preprocessing: "recording_parameters.txt: 4th-order 20-450 Hz Butterworth applied while recording"
+  glove: "uncalibrated (abduction sensors sit near -60); MCP/PIP pairs correlate 0.61-0.96 -> CYBERGLOVE_18"
+  ring8: row membership of channels not documented
+  glove_hand: assumed the EMG hand (intact participants)
+  glove_signs: >-
+    p1 d1b1, normalized medians: open > rest on the 3 spreads (+0.45..+0.84), power raises thumb roll (+0.67) and
+    lowers thumb abduction (-0.81) vs open: canonical as is (unlike the NinaPro raw glove); wrist_dev not checked (no
+    wrist movement)

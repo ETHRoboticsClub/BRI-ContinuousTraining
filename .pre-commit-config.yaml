@@ -13,5 +13,4 @@ repos:
     rev: v0.6.9
     hooks:
       - id: ruff
-        args: [--fix]
-      - id: ruff-format
+        args: [--fix]   # lint only: the code is wrapped by hand (no ruff-format)

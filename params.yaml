@@ -1,0 +1,118 @@
+data:
+  pretrain: [emg_fk, ninapro_db2, ninapro_db3, ninapro_db4, ninapro_db5, ninapro_db7, ninapro_db8, great, grabmyo,
+             emg_epn612, putemg, capgmyo_dba]
+  regression: [emg_fk, ninapro_db2, ninapro_db5, ninapro_db7, ninapro_db8]  # GREAT: pretraining only (static holds,
+                                                                            # labels unlike the others)
+  build: null            # pull / build only these (e.g. [ninapro_db8]); null: every dataset above
+  percent: 100           # of each dataset's subjects (the first N%; nested: 10% is inside 30%)
+  split:                 # train / test per subject, drawn per dataset
+    test_percent: 20
+    seed: 0
+    test_subjects: [ninapro_db8/s11]  # always test: an amputee, to compare with intact subjects (DB7's have no glove)
+  sampling_alpha: 0.5    # draw probability p: setups and datasets by (seconds)^alpha (1 as the data, 0 all alike)
+  workers: auto          # parallel subjects; auto: from CPUs and free RAM (~2 GB each)
+  raw: data/raw
+  interim: data/interim_{fs}hz
+  processed: data/pooled_{fs}hz   # + pretrain.parquet, regression.parquet
+  calibration: data/calibration_{fs}hz  # scripts/calibration_baseline.py: baseline.npy, placements.parquet;
+                                        # scripts/kinematic_baseline.py: kinematics.json
+
+processor:
+  fs: 200                # A dataset below fs is skipped
+  label_fs: 100          # label rate (Hz); fs must be a multiple
+  highpass: 3            # Hz, causal
+  notch: true            # mains and harmonics
+  rms_window_s: 0.1      # moving-RMS window of the EMG anchors
+  emg_anchors: [10, 95]  # percentiles of the moving RMS: floor (~ rest), active (~ strong contraction)
+  kin_anchors: [2, 98]   # percentiles per joint mapped to 0 (~ open hand) and 1 (~ closed hand): kin_scale percentile
+  kin_scale: anatomical  # labels: percentile (kin_anchors of each session) or anatomical (each joint's range,
+                         # src/process/config/kinematics.yaml, after the glove correction of
+                         # scripts/kinematic_baseline.py). Anchor test (docs/notebooks/explore_dataset.ipynb): alike
+                         # between datasets, anatomical wider within; to be decided by training on both
+  kin_lowpass: 6         # Hz, zero-phase on the labels
+  kin_max_repeat_s: 0.1  # a glove frame held up to this long is interpolated over (longer = still hand)
+  kin_max_gap_s: 0.1     # NaN gaps in the kinematics up to this long are interpolated
+  settle_s: 0.2          # no label for the first 0.2 s of every segment (high-pass transient)
+
+pretrain:  # scripts/pretrain.py: the model's front-end and S5 blocks on pretrain.parquet (EMG only); model: below
+  data: data/pooled_200hz  # the processed folder (scripts/build_dataset.py)
+  out: runs/pretrain       # -> model.pt: train: init
+  epochs: 30
+  windows: 2048          # random training windows per epoch
+  window_s: 8.0
+  batch: 32
+  burn_in_s: 0.5
+  val_percent: 5         # train subjects of each dataset held out for validation
+  val_windows: 512
+  min_placement_score: null  # pretrain only on sessions placed with at least this score (as train:); null: all
+  envelope_s: 0.05       # the target: each channel's clean envelope (log1p of the mean |EMG| over this window)
+  horizons_s: [0.0, 0.05, 0.1, 0.2]  # predicted now and this far ahead
+  corruption:            # of the input only (the target stays clean)
+    channels: 2          # up to this many channels zeroed per window (at least one)
+    spans: 2             # time spans zeroed on every channel per window
+    span_s: [0.05, 0.2]  # their length
+  lr: 0.003
+  lr_dynamics: 0.001
+  lr_spatial: null
+  schedule: {name: onecycle}  # as train: schedule
+  weight_decay: 0.01
+  threads: 8             # CPU threads (data prep, and the model when on the CPU)
+  device: auto           # auto: CUDA when there is a GPU, else CPU; or "cpu", "cuda", "cuda:1"
+  amp: false             # bf16 mixed precision on CUDA (the S5 kernel and FFT stay fp32)
+  seed: 0
+  augmentation:          # rotation turns input and target alike; gain and noise only the input
+    gain: 0.2
+    rotation: 0.5
+    noise: 0.02
+
+train:  # scripts/train.py
+  data: data/pooled_200hz  # the processed folder (scripts/build_dataset.py)
+  init: runs/pretrain/model.pt             # runs/pretrain/model.pt: start from the pretrained front-end and S5 blocks; null: random
+  subject: null          # null: pooled over the subjects of regression.parquet; "ninapro_db8/s01": within-subject
+  out: runs              # -> runs/pooled/ or runs/<dataset>_<subject>/
+  epochs: 50
+  windows: 4096          # random training windows per epoch
+  window_s: 8.0
+  batch: 32
+  burn_in_s: 0.5         # first part of each window left out of the loss: the S5 state is warming up
+  val_percent: 10        # pooled: train subjects of each dataset held out for validation (intact ones only)
+  val_windows: 512       # pooled: validation windows (fixed) scored each epoch; the test runs whole recordings
+  min_placement_score: null  # pooled: train only on sessions whose band placement scores at least this against the
+                         # calibration baseline (index placement_score; the test sessions all stay); null: every one
+  within_subject:        # --subject: the test of each dataset (src/training/loading.py subject_split)
+    ninapro_db8: {test_sessions: [A3]}  # A1, A2 train; A3 repeats their movements
+    ninapro_db2: {test_repetition: 2}   # of 6, every movement; a session is another exercise (E3: no glove, dropped)
+    ninapro_db5: {test_repetition: 2}
+    ninapro_db7: {test_repetition: 2}
+  val_repetition: 5      # within-subject validation: this repetition of every movement of the train sessions
+  exclude_joints:        # labels left out (NaN) per dataset: they disagree with every other dataset
+    ninapro_db8: [thumb_cmc_flex, thumb_cmc_abd]  # against the finger flexion: opposite sign to DB2/5/7, EMG-FK
+  lr: 0.003
+  lr_dynamics: 0.001     # S5 dt, A and B
+  lr_spatial: null       # spatial front-end; null: lr
+  schedule: {name: onecycle}  # onecycle: peak at 10 %, cosine to ~0 (3/4 of the peak at 1/3 of the run); or
+                         # {name: wsd, warmup: 0.05, decay: 0.2, final: 0.01}: the peak held, a cosine decay over the
+                         # last 20 % to 1 % of it (src/training/trainer.py lr_factor)
+  weight_decay: 0.01
+  threads: 8             # CPU threads (data prep, and the model when on the CPU)
+  device: auto           # auto: CUDA when there is a GPU, else CPU; or "cpu", "cuda", "cuda:1"
+  amp: false             # bf16 mixed precision on CUDA (the S5 kernel and FFT stay fp32)
+  seed: 0
+  probe_background: auto # layertrace: metrics and plots in a background thread while the next epoch trains; auto: on
+                         # CUDA only (on a CPU the thread takes the cores training needs: no faster)
+  probe_profile: false   # time every probe stage into <run>/timings.csv
+  augmentation:          # training windows only (src/training/trainer.py augment); 0 turns one off
+    gain: 0.2            # each channel scaled by up to +-20 %
+    rotation: 0.5        # band turned by up to +-half an electrode
+    noise: 0.02          # Gaussian noise, normalized units (1 ~ strong contraction)
+
+model:  # src/network/model.py Model
+  d_model: 128
+  d_state: 128           # the S5 state shared by all features (d_state / 2 complex modes)
+  s5_blocks: 4           # HiPPO-N blocks of the S5 init (d_state / s5_blocks must be even)
+  dropout: 0.1
+  kernel_size: 3        # spatial conv taps: 11 at 1 kHz = 10 ms; null: 1 below 1 kHz, ~10 ms above
+  learned_spatial: true  # false: a fixed envelope per channel (no conv), then a learned projection
+  spatial_filters: null  # learned spatial filters; null: d_model
+  envelope_s: 0.05       # seconds averaged per frame (sliding, one frame every 10 ms); null: one frame
+  n_blocks: 2            # S5 blocks stacked

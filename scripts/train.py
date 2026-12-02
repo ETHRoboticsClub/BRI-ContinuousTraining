@@ -1,130 +1,170 @@
-import json
-import os
+import argparse
+import csv
+import shutil
+import time
 from pathlib import Path
 
+import layertrace as lt
 import numpy as np
 import torch
 import yaml
-from torch import nn
-from torch.utils.data import DataLoader
 
-from src.augment import Augment
-from src.dataset import EMGFK, kernel_length, recording_path, shortest_recording
-from src.model.model import Model
-from src.model.tangent_space import raw_length
-from src.trainer import evaluate, fit, param_groups, save_history
-
-DATA_DIR = Path("data/processed/emg_fk")
-OUT_DIR = Path("output")
-EVAL_STRIDE = 40  # raw samples between validation / test examples
-METRICS = ("mse", "r2", "nmse", "mae")
-
-
-def load_data(params, data_dir, length):
-    """Cross-subject split: val/test subjects are held out, every other recorded subject is used for training.
-
-    Only the training set is augmented.
-    """
-    held_out = params["val_subjects"] + params["test_subjects"]
-    recorded = [s for s in range(1, 100) if recording_path(data_dir, s).exists()]
-    train_subjects = [s for s in recorded if s not in held_out]
-    norm = params["normalization"]
-    train_set = EMGFK(data_dir, train_subjects, length, params["example_stride"], norm, Augment.from_params(params))
-    train_loader = DataLoader(train_set, params["batch_size"], shuffle=True, drop_last=True)
-    val_set = EMGFK(data_dir, params["val_subjects"], length, EVAL_STRIDE, norm)
-    test_set = EMGFK(data_dir, params["test_subjects"], length, EVAL_STRIDE, norm)
-    val_loader = DataLoader(val_set, params["batch_size"])
-    test_loader = DataLoader(test_set, params["batch_size"])
-    return train_set, train_loader, val_loader, test_loader
+from src.network.model import Model
+from src.training import report
+from src.training.loading import probe_batches, random_windows, subject_split
+from src.training.pooled import placement_note, pooled_split
+from src.training.trainer import (
+    get_device,
+    is_finger_flexion,
+    joint_scores,
+    load_model,
+    load_pretrained,
+    make_optimizer,
+    model_kwargs,
+    predict_by_subject,
+    save_checkpoint,
+    schedule_note,
+    steps_per_epoch,
+    subject_scores,
+    train_epoch,
+    validate,
+)
 
 
-def aggregate(per_seed: list[dict]) -> dict:
-    """Mean and sample std (ddof=1) of each metric over seeds."""
-    return {
-        m: {"mean": float(np.mean(v)), "std": float(np.std(v, ddof=1)) if len(v) > 1 else 0.0}
-        for m in METRICS
-        for v in [[r[m] for r in per_seed]]
-    }
+def load_data(p: dict, subject: str | None):
+    """Within-subject on `subject` ("<dataset>/<subject>"), or pooled over the subjects of regression.parquet."""
+    if subject:
+        return subject_split(Path(p["data"]), subject, p["within_subject"], p["val_repetition"],
+                             p["exclude_joints"])
+    return pooled_split(Path(p["data"]), p["val_percent"], p["seed"], exclude=p["exclude_joints"], val_intact=True,
+                        min_placement_score=p.get("min_placement_score"))
 
 
-def write_atomic(path: Path, text: str) -> None:
-    """Write through a synced temporary file and a rename, so a power cut never leaves a truncated file."""
-    tmp = path.with_name(path.name + ".tmp")
-    with open(tmp, "w") as f:
-        f.write(text)
-        f.flush()
-        os.fsync(f.fileno())
-    os.replace(tmp, path)
+def last_block(model: Model) -> str:
+    """The layertrace probe name of the last S5 block: "block" alone, "blocks.<i>.block" when there are several."""
+    return f"blocks.{len(model.blocks) - 1}.block" if len(model.blocks) > 1 else "block"
 
 
-def run(params: dict, data_dir: Path, out_dir: Path, resume: bool = False) -> dict:
-    """Train one model per seed, test each best checkpoint, write history.csv and metrics.json to out_dir.
+def keep_rank(result, model: Model, latest: dict) -> None:
+    """latest["rank"]: the effective rank of the last S5 block, from a probes.run result as soon as it is ready (a
+    Future when the probes run in the background: then the epoch table shows the last finished one)."""
+    def take(values: dict) -> None:
+        latest["rank"] = values.get(last_block(model), {}).get("effective_rank", latest["rank"])
 
-    Each finished seed is saved to seed_<n>/result.json. With resume, a seed whose result.json was made with the
-    same params is reused instead of retrained, so an interrupted run continues from its first unfinished seed.
-    """
-    data_dir, out_dir = Path(data_dir), Path(out_dir)
-    device = params["device"] if torch.cuda.is_available() else "cpu"
-    length = kernel_length(params["k"], shortest_recording(data_dir))
-    train_set, train_loader, val_loader, test_loader = load_data(params, data_dir, raw_length(length))
-    history, seeds = [], {}
-    for seed in params["seeds"]:
-        torch.manual_seed(seed)
-        if train_set.augment is not None:
-            train_set.augment.manual_seed(seed)
-        seed_dir = out_dir / f"seed_{seed}"
-        seed_dir.mkdir(parents=True, exist_ok=True)
-        result_path = seed_dir / "result.json"
-        if resume and result_path.exists():
-            saved = json.loads(result_path.read_text())
-            if saved["params"] == json.loads(json.dumps(params)):
-                print(f"seed {seed}: reusing the finished run in {result_path}")
-                history += saved["history"]
-                seeds[str(seed)] = {"val": saved["val"], "test": saved["test"]}
-                continue
+    if isinstance(result, dict):
+        take(result)
+    else:
+        result.add_done_callback(lambda done: take(done.result()) if done.exception() is None else None)
 
-        # Build model and optimization
-        model = Model(
-            train_set.channels,
-            train_set.targets,
-            length,
-            params["activation"],
-            downsample=params["downsample"],
-            ssm_speed=params["ssm_speed"],
-        ).to(device)
-        loss_fn = nn.HuberLoss()
-        groups = param_groups(
-            model, params["lr"], params["weight_decay"], params["ssm_lr_scale"], params["ssm_decay_A"]
-        )
-        optimizer = torch.optim.AdamW(groups)
-        scheduler = torch.optim.lr_scheduler.CosineAnnealingLR(optimizer, params["epochs"])
 
-        # Train
-        seed_history, val = fit(
-            model, train_loader, val_loader, loss_fn, optimizer, scheduler,
-            params["epochs"], device, seed_dir / "best_model.pt", params["grad_clip"],
-        )  # fmt: skip
-        seed_history = [{"seed": seed, **row} for row in seed_history]
-        history += seed_history
+def main() -> None:
+    parser = argparse.ArgumentParser(description="Train the S5 model (params.yaml train: and model:): pooled over "
+                                     "many subjects, or within one subject.")
+    parser.add_argument("--subject", help='e.g. "ninapro_db8/s01": within-subject; default: params train: subject')
+    parser.add_argument("--params", type=Path, default=Path("params.yaml"))
+    args = parser.parse_args()
 
-        # Test the best checkpoint
-        model.load_state_dict(torch.load(seed_dir / "best_model.pt", map_location=device))
-        test = evaluate(model, test_loader, device)
-        print(f"seed {seed}: val mae {val['mae']:.2f} | test r2 {test['r2']:.4f} mae {test['mae']:.2f}")
-        seeds[str(seed)] = {"val": val, "test": test}
-        result = {"params": params, "val": val, "test": test, "history": seed_history}
-        write_atomic(result_path, json.dumps(result, indent=2))
+    params = yaml.safe_load(args.params.read_text())
+    p = params["train"]
+    subject = args.subject or p.get("subject")
+    torch.manual_seed(p["seed"])
+    torch.set_num_threads(p["threads"])
+    rng = np.random.default_rng(p["seed"])
+    run = Path(p["out"]) / (subject.replace("/", "_") if subject else "pooled")
+    run.mkdir(parents=True, exist_ok=True)
+    shutil.copy(args.params, run / "params.yaml")  # what this run was trained with
 
-    metrics = {
-        "kernel_length": length,
-        "example_length": raw_length(length),
-        **{split: aggregate([r[split] for r in seeds.values()]) for split in ("val", "test")},
-        "seeds": seeds,
-    }
-    save_history(history, out_dir / "history.csv")
-    write_atomic(out_dir / "metrics.json", json.dumps(metrics, indent=2))
-    return metrics
+    # data, model, optimizer
+    train, val, test, info = load_data(p, subject)
+    fs, label_fs = info["fs"], info["label_fs"]
+    r = fs // label_fs
+    frames, burn_in = int(p["window_s"] * label_fs), int(p["burn_in_s"] * label_fs)
+    kwargs = model_kwargs(params["model"], fs, r)
+    model = Model(**kwargs)
+    if p.get("init"):  # from scripts/pretrain.py: the front-end and S5 blocks pretrained, the joint head new
+        load_pretrained(model, Path(p["init"]), kwargs)
+    device = get_device(p.get("device", "auto"))
+    model.to(device)
+    optimizer, schedule = make_optimizer(model, p["lr"], p["lr_dynamics"], p["weight_decay"],
+                                         p["epochs"] * steps_per_epoch(p["windows"], p["batch"]), p.get("lr_spatial"),
+                                         p.get("schedule"))
+    hours = sum(len(s["labels"]) for s in train) / label_fs / 3600
+    data = {"data": f"{p['data']}: {fs} Hz -> {label_fs} Hz (r {r})",
+            "segments": f"{hours:.2f} h train; {len(train)} train, {len(val)} val, {len(test)} test", "run": str(run),
+            "init": p.get("init") or "random (no pretraining)",
+            "schedule": schedule_note(p.get("schedule")),
+            "placement": placement_note(p.get("min_placement_score"), info.get("dropped")),
+            "device": f"{device}{' (bf16 mixed precision)' if p.get('amp') and device.type == 'cuda' else ''}"}
+    report.setup(subject or "pooled", data, model, kwargs, p)
+
+    # probes: the layers decorated with @lt.probe in src/network (metrics in src/network/probing.py)
+    background = p.get("probe_background", "auto")  # auto: on CUDA, where the CPU is free while the GPU trains
+    probes = lt.Probes(run, class_names=info["classes"], profile=p.get("probe_profile", False),
+                       background=device.type == "cuda" if background == "auto" else bool(background))
+    latest = {"rank": float("nan")}
+    val_probe = probe_batches(val, frames, r, n_windows=32)
+    # validation, to pick the best epoch: pooled, a fixed set of windows per dataset, as many each (one batched pass;
+    # whole recordings take longer than the epoch); within-subject, its few short blocks whole
+    val_rng = np.random.default_rng(p["seed"])
+    datasets = sorted({s["group"]["dataset"] for s in val})
+    val_sets = {subject: val} if subject else {
+        d: list(random_windows([s for s in val if s["group"]["dataset"] == d], p["val_windows"] // len(datasets),
+                               frames, r, p["batch"], val_rng)) for d in datasets}
+
+    # training
+    log_file = (run / "log.csv").open("w", newline="")
+    log = csv.writer(log_file)
+    log.writerow(["epoch", "train_loss", "val_loss", "val_r", "val_finger_r", *(f"finger_r_{s}" for s in val_sets),
+                  "seconds"])
+    best = -np.inf
+    n_steps = steps_per_epoch(p["windows"], p["batch"])
+    report.epoch_header(list(val_sets))
+    for epoch in range(p["epochs"]):
+        start = time.time()
+        batches = random_windows(train, p["windows"], frames, r, p["batch"], rng)
+        with report.epoch_progress() as progress:
+            task = progress.add_task("", total=n_steps, epoch=epoch, loss=float("nan"))
+            def on_step(loss: float, task=task) -> None:
+                progress.update(task, advance=1, loss=loss)
+
+            augmentation = p.get("augmentation")
+            train_loss = train_epoch(model, batches, optimizer, schedule, burn_in, augmentation, on_step=on_step,
+                                     amp=p.get("amp", False))
+        val_scores = validate(model, val_sets, burn_in)
+        seconds = time.time() - start
+
+        log.writerow([epoch, train_loss, val_scores["loss"], val_scores["r"], val_scores["finger_r"],
+                      *val_scores["sets"].values(), round(seconds, 1)])
+        log_file.flush()  # readable while training runs
+        keep_rank(probes.run(model, val_probe, epoch), model, latest)  # captured now, computed while training goes on
+        is_best = val_scores["finger_r"] > best  # the finger flexions: the joints every dataset labels alike
+        report.epoch_row(epoch, train_loss, val_scores, latest["rank"], schedule.get_last_lr()[0], seconds, is_best)
+        if is_best:
+            best = val_scores["finger_r"]
+            save_checkpoint(run / "model.pt", model, kwargs, epoch=epoch, val_finger_r=val_scores["finger_r"])
+
+    # test, with the best weights
+    best_model, checkpoint = load_model(run / "model.pt")
+    model.load_state_dict(best_model.state_dict())  # into the model on the device
+    with report.console.status(f"testing on {len(test)} recordings, each run whole as it streams"):
+        probes.run(model, probe_batches(test, frames, r, n_windows=32), "test")
+        probes.close()  # the background runs written before the results
+        by_subject = predict_by_subject(model, test, burn_in)
+    rows = joint_scores(*(np.concatenate([x[i] for x in by_subject.values()]) for i in (1, 2, 3)))
+    with (run / "test_joints.csv").open("w", newline="") as f:
+        writer = csv.DictWriter(f, fieldnames=["joint", "r", "rmse", "rmse_deg"])
+        writer.writeheader()
+        writer.writerows(rows)
+    report.test_results(rows, is_finger_flexion, checkpoint["epoch"], checkpoint["val_finger_r"])
+    if not subject:  # cross-subject: per test subject, per dataset and intact vs amputee
+        subjects = subject_scores(by_subject)
+        with (run / "test_subjects.csv").open("w", newline="") as f:
+            writer = csv.DictWriter(f, fieldnames=list(subjects[0]))
+            writer.writeheader()
+            writer.writerows(subjects)
+        report.subject_results(subjects)
+    report.console.print(f"-> {run}")
 
 
 if __name__ == "__main__":
-    run(yaml.safe_load(open("src/params.yaml"))["train"], DATA_DIR, OUT_DIR)
+    main()

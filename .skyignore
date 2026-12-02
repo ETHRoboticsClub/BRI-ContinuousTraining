@@ -1,5 +1,5 @@
 # Not uploaded to SkyPilot machines (replaces .gitignore for the workdir sync).
-# Data and models come from S3 through `dvc pull`.
+# The pooled dataset comes from S3 through `dvc pull`.
 __pycache__/
 *.egg-info/
 .venv/
@@ -8,6 +8,7 @@ __pycache__/
 .ipynb_checkpoints/
 .dvc/cache/
 .dvc/tmp/
-data/raw/*/
-data/processed/
+data/*/
+runs/
 output/
+docs/

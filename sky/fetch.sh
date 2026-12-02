@@ -1,13 +1,8 @@
 #!/usr/bin/env bash
-# Bring the results of a `sky exec` run back: dvc.lock from the machine, outputs from S3.
+# Bring the runs of a `sky exec` back: runs/ (checkpoints, log.csv, test_*.csv, probes) from the machine.
 # Usage: sky/fetch.sh [cluster]    (default: hri-gpu)
 set -euo pipefail
 cluster="${1:-hri-gpu}"
 cd "$(dirname "$0")/.."
 
-rsync -av "$cluster:sky_workdir/dvc.lock" .
-dvc pull train
-
-dvc metrics show
-echo
-echo "Commit the run with: git add dvc.lock && git commit -m '...' && git push"
+rsync -av "$cluster:sky_workdir/runs/" runs/

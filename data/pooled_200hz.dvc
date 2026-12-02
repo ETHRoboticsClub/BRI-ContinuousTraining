@@ -1,0 +1,6 @@
+outs:
+- md5: 9b5af87020160c9b82a430dc2af395a8.dir
+  size: 21791897240
+  nfiles: 9899
+  hash: md5
+  path: pooled_200hz

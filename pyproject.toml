@@ -4,28 +4,49 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "emg2action"
-version = "0.1.0"
+version = "0.2.0"
 requires-python = ">=3.10"
 dependencies = [
-    "numpy>=1.24",
-    "scipy>=1.10",
+    "numpy",
+    "scipy",
     "torch>=2.1",
     "pyyaml>=6.0",
-    "dvc[s3]>=3.50",
+    "pandas>=2.3.3",
+    "pyarrow>=21",
+    "h5py",
     "mne>=1.5",
+    "wfdb>=4.3.1",
+    "rich>=14",
+    "scikit-learn>=1.7.2",
+    "matplotlib",
+    "layertrace @ git+https://github.com/MarcosOriolPago/layertrace.git",
+    "dvc[s3]>=3.50",
 ]
 
 [project.optional-dependencies]
-dev = ["pytest>=8", "ruff>=0.5", "pre-commit>=3"]
+dev = ["pytest>=8", "ruff>=0.5", "pre-commit>=3", "ipykernel>=7"]
+viz = ["typst>=0.13"]  # docs/diagrams: make -C docs/diagrams
 
 [tool.setuptools.packages.find]
-include = ["src*"]
+include = ["src*", "scripts*"]
+
+[tool.setuptools.package-data]
+"*" = ["*.yaml", "*.txt"]
 
 [tool.ruff]
 line-length = 120
+extend-exclude = ["docs/notebooks"]
 
 [tool.ruff.lint]
 select = ["E", "F", "W", "I", "B"]
+ignore = [
+    "E501",  # docstrings and dense calls are wrapped by hand, a few just over the line
+    "E702",  # short `a; b` pairs in nested helpers
+    "B905",  # zip() without strict: only where the lengths are equal by construction
+]
+
+[tool.ruff.lint.isort]
+known-first-party = ["src", "scripts"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]

@@ -1,0 +1,52 @@
+description: 10 intact subjects and 2 transradial amputees, 9 movements, calibrated glove on the other hand.
+citation: Krasoulis et al. 2019, Frontiers in Neuroscience 13:891
+license: see https://ninapro.hevs.ch (cite the paper)
+url: https://ninapro.hevs.ch/instructions/DB8.html
+device: 16 Delsys Trigno IM in two rows of 8 around the right forearm, 3 and 5.5 cm below the elbow
+device_group: delsys_trigno  # the sampling group (params.yaml sampling; README: Sampling)
+hand: right
+
+native_fs: 2000
+effective_fs: 1111  # "sampled at a rate of 1111 Hz ... upsampled to 2 kHz"
+mains_hz: 50
+
+electrodes:
+  # Krasoulis et al. 2019: "two rows of eight equally spaced sensors ... placed 3 and 5.5 cm, respectively, below the
+  # elbow" (of 26 cm). The rest from the numbered photo of the NinaPro DB8 page (figures/DB8_emg.jpg; palmar view: palm
+  # up, thumb side on top, elbow right): channels 1-8 the proximal row (elbow side), 9-16 the distal one; channel 5 on
+  # the palmar midline, 4 radial of it, 6 ulnar (the channels run palmar -> ulnar -> dorsal: descending angle); the
+  # distal row half a sensor round, 12 and 13 either side of the palmar midline. The geometry (rows, stagger, order)
+  # is used; the rotation and mirror are fitted (angle_sd 180, mirror): placed as the photo reads, DB8 scored -0.24
+  # against the baseline (its grip and flexion peaks ulnar, where every other dataset puts them radial-palmar), and
+  # its sessions agree on the fitted placement instead
+  - {name: rings, kind: bipolar, layout: ring, n: 8, z: [0.115, 0.212], first_angle: [180, 157.5], descending: true,
+     angle_sd: 180, z_sd: 0.05, mirror: true}
+montages:
+  ring8: 0-7  # the proximal row (photo of the NinaPro DB8 page)
+
+# Krasoulis et al. 2019. A1 S1: each repetition moves the joint once and back (2 crossings of its mean), as a
+# NinaPro repetition, so 1-5 share the single-digit gestures (also the force presses of DB2 exercise D)
+cues:
+  1: [thumb flexion/extension, thumb_flex]
+  2: [thumb abduction/adduction, thumb_abd]
+  3: [index flexion/extension, index_flex]
+  4: [middle flexion/extension, middle_flex]
+  5: [ring and little flexion/extension, ring_little_flex]
+  6: [index pointer, point_index]
+  7: [cylindrical grip, cylindrical]
+  8: [lateral grip, lateral]
+  9: [tripod grip, tripod]
+
+notes:
+  mat_variables: "S1_E1_A3 opened: emg (T,16) float32 V, glove (T,18) no NaN, restimulus 0-9"
+  glove_order: correlation structure matches CYBERGLOVE_18
+  glove_rate: "S1 A1: each glove frame is held (~29 Hz steps at 2 kHz); the processor interpolates over them"
+  ring8: rows from the numbered photo of the NinaPro DB8 page (1-8 proximal, 9-16 distal); the paper gives none
+  amputee_sensors: >-
+    Krasoulis et al. 2019: 13 (s11) and 12 (s12) sensors on the amputees' remnant limb (right, both), "a similar
+    configuration". Files: 16 channels, s11 13-15 and s12 12-15 exactly 0 -> no position (DEAD_CHANNELS). Where the
+    live ones sat is not documented: assumed the intact layout. Before masking, s12 calibrated mirrored and trained
+    with a negative r
+  glove_signs: >-
+    NOT flipped: calibrated glove and no spread/deviation movement to check against. DB2/DB7 (raw) needed
+    NINAPRO_FLIPPED; check DB8 visually in the explorer
